@@ -30,7 +30,7 @@
 # Licença deste script: Apache-2.0 (arquivos LICENSE e NOTICE).
 set -uo pipefail
 
-VERSION=1.0.0
+VERSION=1.1.0
 
 # ---------------------------------------------------------------------------
 # Onde ficam os arquivos que este script cria. Todos têm "safe-vps" no nome,
@@ -39,6 +39,7 @@ VERSION=1.0.0
 STATE_DIR=/etc/safe-vps
 ANSWERS_FILE=$STATE_DIR/respostas.conf
 PORT_CONFIRMED_FILE=$STATE_DIR/porta-ssh-confirmada
+TAILSCALE_CONFIRMED_FILE=$STATE_DIR/tailscale-confirmado
 BACKUP_ROOT=/var/backups/safe-vps
 ROLLBACK_UNIT=safe-vps-desfazer
 SSH_DROPIN=/etc/ssh/sshd_config.d/00-safe-vps.conf
@@ -55,11 +56,15 @@ APT_LOG=/var/log/safe-vps-apt.log
 # https://docs.docker.com/engine/install/ubuntu/
 DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
+# Chave oficial de assinatura do Tailscale (mesma ideia da do Docker).
+# Publicada em https://pkgs.tailscale.com/stable/
+TAILSCALE_KEY_FINGERPRINT=2596A99EAAB33821893C0A79458CA832957F5868
+
 # ---------------------------------------------------------------------------
 # Respostas (valores personalizáveis) e seus valores sugeridos.
 # A ordem aqui é a ordem em que são salvas em respostas.conf.
 # ---------------------------------------------------------------------------
-ANSWER_KEYS=(ADMIN_USER SSH_KEY NEW_HOSTNAME TIMEZONE SSH_PORT SSH_TUNNEL
+ANSWER_KEYS=(ADMIN_USER SSH_KEY NEW_HOSTNAME TIMEZONE SSH_PORT TAILSCALE SSH_TUNNEL
   PUBLIC_PORTS UPGRADE_NOW AUTO_REBOOT SWAP_SIZE INSTALL_DOCKER DOCKER_GROUP
   RUN_LYNIS FAIL2BAN_MAXRETRY FAIL2BAN_BANTIME JOURNAL_MAX ROLLBACK_MINUTES)
 
@@ -68,6 +73,7 @@ SSH_KEY=""
 NEW_HOSTNAME=""
 TIMEZONE=America/Sao_Paulo
 SSH_PORT=22
+TAILSCALE=sim
 SSH_TUNNEL=sim
 PUBLIC_PORTS="80/tcp 443/tcp 443/udp"
 UPGRADE_NOW=sim
@@ -194,6 +200,7 @@ valid_SSH_PORT() {
   [[ $1 == 22 ]] || ((10#$1 >= 1024)) || { echo "fora a 22, use uma porta de 1024 a 65535 (ex.: 2222)"; return 1; }
 }
 valid_yes_no() { [[ $1 == sim || $1 == nao ]] || { echo "responda sim ou nao"; return 1; }; }
+valid_TAILSCALE() { valid_yes_no "$1"; }
 valid_SSH_TUNNEL() { valid_yes_no "$1"; }
 valid_UPGRADE_NOW() { valid_yes_no "$1"; }
 valid_INSTALL_DOCKER() { valid_yes_no "$1"; }
@@ -240,7 +247,7 @@ validate_all() {
 # Lê respostas de um arquivo SEM executá-lo: só aceita linhas CHAVE="valor"
 # com chaves conhecidas. Assim um arquivo estranho não roda comandos.
 load_answers() {
-  local file=$1 line key value
+  local file=$1 line key value has_tailscale=0
   [[ -r $file ]] || { echo "Não consegui ler $file" >&2; exit 2; }
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
@@ -249,6 +256,7 @@ load_answers() {
       value=${BASH_REMATCH[2]}
       if [[ " ${ANSWER_KEYS[*]} " == *" $key "* ]]; then
         printf -v "$key" '%s' "$value"
+        [[ $key == TAILSCALE ]] && has_tailscale=1
       else
         echo "Aviso: $file tem uma chave desconhecida ($key); ignorada." >&2
       fi
@@ -256,6 +264,12 @@ load_answers() {
       echo "Aviso: linha ignorada em $file: $line" >&2
     fi
   done <"$file"
+  # Respostas de antes da versão 1.1.0 não têm TAILSCALE. Para um servidor
+  # que já roda não mudar sem você pedir, fica "nao" (como era).
+  if ((!has_tailscale)); then
+    TAILSCALE=nao
+    echo "Aviso: $file não tem a resposta TAILSCALE (é de uma versão antiga); ficou 'nao'. Para usar: --perguntar-de-novo" >&2
+  fi
 }
 
 save_answers() {
@@ -330,7 +344,7 @@ ask_all() {
   if [[ -z $ADMIN_USER && -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then ADMIN_USER=$SUDO_USER; fi
   [[ -z $ADMIN_USER ]] && ADMIN_USER="admin"
   ask ADMIN_USER "Nome da sua conta de administrador" \
-"1/12  CONTA DE ADMINISTRADOR
+"1/13  CONTA DE ADMINISTRADOR
    É com esta conta que você vai entrar no servidor daqui em diante. O login
    direto como root será desligado. Use um nome só seu, em minúsculas, sem
    espaços (ex.: joao). Se a conta não existir, ela é criada."
@@ -339,7 +353,7 @@ ask_all() {
   home=$(user_home "$ADMIN_USER")
   [[ -n $home ]] && keys=$(count_keys "$home/.ssh/authorized_keys")
   ask SSH_KEY "Cole aqui a sua chave PÚBLICA (ou Enter para pular)" \
-"2/12  CHAVE SSH
+"2/13  CHAVE SSH
    A chave é o que deixa você entrar sem senha, e é muito mais segura que uma
    senha. No seu computador ela fica no arquivo id_ed25519.pub (o manual
    explica como criar e copiar). Cole a linha inteira, que começa com
@@ -351,33 +365,48 @@ ask_all() {
    ficar trancado do lado de fora."
 
   ask NEW_HOSTNAME "Nome do servidor (ou Enter para manter '$(hostname)')" \
-"3/12  NOME DO SERVIDOR
+"3/13  NOME DO SERVIDOR
    Aparece no terminal (ex.: joao@vps-estudos) e ajuda a não confundir um
    servidor com outro quando você tiver mais de um. Opcional."
 
   ask TIMEZONE "Fuso horário" \
-"4/12  FUSO HORÁRIO
+"4/13  FUSO HORÁRIO
    Os horários dos logs e das tarefas agendadas (backups, por exemplo) seguem
    este fuso. Brasília = America/Sao_Paulo. Outros: America/Manaus,
    America/Recife, America/Cuiaba, UTC."
 
   ask SSH_PORT "Porta do SSH" \
-"5/12  PORTA DO SSH
+"5/13  PORTA DO SSH
    A porta padrão é 22. Trocar a porta não deixa o servidor mais seguro de
    verdade (quem ataca a sério acha a porta nova em minutos), só diminui o
    barulho de robôs nos logs. Se trocar, o script abre as DUAS portas até
    você confirmar que entrou pela nova, para você não ficar trancado.
    Sugestão para iniciantes: deixar 22."
 
+  ask_yes_no TAILSCALE "Usar o Tailscale para o SSH?" \
+"6/13  TAILSCALE (SSH só pela sua rede privada)
+   O Tailscale cria uma rede privada e criptografada só entre os SEUS
+   aparelhos (seu computador e este servidor), mesmo em lugares diferentes.
+   Com ele, a porta do SSH deixa de ficar aberta para a internet inteira:
+   os robôs nem conseguem tentar entrar. A sua chave SSH continua sendo
+   pedida, então são duas camadas.
+   Como funciona aqui: o script instala o Tailscale, mostra um link para
+   você aprovar este servidor na sua conta, e a porta do SSH só é fechada
+   para a internet DEPOIS que você provar que entrou pelo Tailscale.
+   Precisa: uma conta (grátis) em tailscale.com e o Tailscale instalado e
+   ligado no seu computador. Se o Tailscale falhar um dia, o console do
+   provedor continua funcionando como porta de emergência.
+   Se não quer ou não tem a conta ainda, responda nao."
+
   ask_yes_no SSH_TUNNEL "Vai usar túnel SSH?" \
-"6/12  TÚNEL SSH
+"7/13  TÚNEL SSH
    Um túnel deixa você abrir no seu computador um painel que, no servidor,
    está fechado para a internet (ex.: o painel de um banco de dados). É o
    jeito seguro de acessar essas coisas. Se não sabe, responda sim: o túnel
    só funciona para quem já consegue entrar com a sua chave."
 
   local preset=1 answer
-  printf '\n%s\n' "7/12  PORTAS ABERTAS PARA A INTERNET (além do SSH)
+  printf '\n%s\n' "8/13  PORTAS ABERTAS PARA A INTERNET (além do SSH)
    Tudo que não estiver nesta lista fica fechado pelo firewall.
      1) Site ou sistema web: 80/tcp 443/tcp 443/udp  (http, https e http/3)
      2) Nenhuma: só o SSH (servidor de estudos, sem site)
@@ -400,13 +429,13 @@ ask_all() {
   done
 
   ask_yes_no UPGRADE_NOW "Atualizar todos os programas agora?" \
-"8/12  ATUALIZAR AGORA
+"9/13  ATUALIZAR AGORA
    Instala agora todas as atualizações que já existem (1 a 5 minutos).
    Recomendado num servidor novo. Num servidor em uso, com aplicações rodando,
    você pode preferir 'nao' e atualizar num horário calmo."
 
   ask AUTO_REBOOT "Reiniciar sozinho? (nao, ou horário HH:MM)" \
-"9/12  REINÍCIO AUTOMÁTICO
+"10/13 REINÍCIO AUTOMÁTICO
    As atualizações de segurança são instaladas sozinhas todo dia. Algumas
    (do kernel) só valem depois de reiniciar. Responda 'nao' para você mesmo
    reiniciar quando quiser (o script avisa quando há reinício pendente), ou
@@ -415,14 +444,14 @@ ask_all() {
 
   ram_mb=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
   ask SWAP_SIZE "Tamanho da swap (0 = nenhuma)" \
-"10/12 SWAP (memória extra no disco)
+"11/13 SWAP (memória extra no disco)
    Quando a memória RAM acaba, sem swap o Linux mata um programa (pode ser o
    seu banco de dados). A swap é um 'transbordo' no disco: mais lenta, mas
    evita isso. Este servidor tem ${ram_mb:-?} MB de RAM. Sugestão: 2G. Se o
    servidor já tiver swap, nada muda."
 
   ask_yes_no INSTALL_DOCKER "Instalar o Docker?" \
-"11/12 DOCKER
+"12/13 DOCKER
    O Docker roda aplicações em 'caixas' separadas (contêineres). É instalado
    do repositório oficial, conferindo a assinatura. Se não vai usar, 'nao'."
   if [[ $INSTALL_DOCKER == sim ]]; then
@@ -437,7 +466,7 @@ ask_all() {
   fi
 
   ask_yes_no RUN_LYNIS "Rodar a auditoria Lynis no fim?" \
-"12/12 AUDITORIA (LYNIS)
+"13/13 AUDITORIA (LYNIS)
    O Lynis é um programa conhecido que só LÊ o servidor e dá uma nota de 0 a
    100, com sugestões. Leva 1 a 2 minutos. Bom para comparar servidores."
 
@@ -468,6 +497,7 @@ Resumo das respostas:
   Nome do servidor ............. ${NEW_HOSTNAME:-(manter $(hostname))}
   Fuso horário ................. $TIMEZONE
   Porta do SSH ................. $SSH_PORT
+  Tailscale (SSH só por ele) ... $TAILSCALE
   Túnel SSH .................... $SSH_TUNNEL
   Portas abertas (além do SSH) . ${PUBLIC_PORTS:-nenhuma}
   Atualizar tudo agora ......... $UPGRADE_NOW
@@ -650,6 +680,109 @@ step_admin() {
     fail "$ADMIN_USER não tem senha; rode agora 'passwd $ADMIN_USER' nesta sessão de root"
   else
     missing "$ADMIN_USER não tem senha (o sudo não funcionaria)"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Tailscale (rede privada para o SSH). Roda antes da rede de segurança porque
+# não mexe no SSH nem no firewall: só instala e entra na sua rede. Quem fecha
+# a porta do SSH para a internet é a etapa 6, e só depois que você provou
+# que entra pelo Tailscale (arquivo TAILSCALE_CONFIRMED_FILE).
+# ---------------------------------------------------------------------------
+# Estado do Tailscale: Running (conectado), NeedsLogin, Stopped...
+ts_state() {
+  has tailscale || return 0
+  tailscale status --json 2>/dev/null |
+    sed -n 's/^[[:space:]]*"BackendState":[[:space:]]*"\([A-Za-z]*\)".*/\1/p' | head -n1
+}
+ts_running() { [[ $(ts_state) == Running ]]; }
+ts_ip() { tailscale ip -4 2>/dev/null | head -n1; }
+
+# O SSH já está fechado para a internet (só pelo Tailscale)?
+ts_only() { [[ $TAILSCALE == sim && -f $TAILSCALE_CONFIRMED_FILE ]]; }
+
+# Falta confirmar o primeiro login pelo Tailscale?
+ts_pending() { [[ $TAILSCALE == sim && ! -f $TAILSCALE_CONFIRMED_FILE ]]; }
+
+# Tem alguém conectado no SSH vindo da rede do Tailscale (100.64.0.0/10 ou
+# fd7a:115c:a1e0::/48)? É a prova de que o login pelo Tailscale funciona.
+ts_ssh_session_seen() {
+  local p
+  for p in $(ssh_ports); do
+    ss -Htn state established "( sport = :$p )" 2>/dev/null | awk '{print $4}'
+  done | grep -Eq '^(\[?(::ffff:)?100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+\]?|\[fd7a:115c:a1e0:[0-9a-f:]*\]):[0-9]+$'
+}
+
+step_tailscale() {
+  section "Tailscale (rede privada para o SSH)"
+  if [[ $TAILSCALE != sim ]]; then
+    ok "pulado (você escolheu não usar)"
+    return 0
+  fi
+  if pkg_installed tailscale; then
+    ok "Tailscale instalado ($(tailscale version 2>/dev/null | head -n1))"
+  elif ((!APPLY)); then
+    missing "Tailscale não instalado"
+    missing "este servidor ainda não está na sua rede Tailscale"
+    return 0
+  else
+    local key=/etc/apt/keyrings/tailscale.gpg tmp fpr codename
+    install -d -m 0755 /etc/apt/keyrings
+    # shellcheck disable=SC1091
+    codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+    tmp=$(mktemp)
+    if ! curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/$codename.noarmor.gpg" -o "$tmp"; then
+      fail "não consegui baixar a chave do Tailscale"
+      rm -f "$tmp"
+      return 0
+    fi
+    fpr=$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
+    if [[ $fpr != "$TAILSCALE_KEY_FINGERPRINT" ]]; then
+      fail "a chave do Tailscale tem uma impressão digital inesperada ($fpr); NÃO instalei"
+      rm -f "$tmp"
+      return 0
+    fi
+    install -m 0644 "$tmp" "$key"
+    rm -f "$tmp"
+    echo "deb [signed-by=$key] https://pkgs.tailscale.com/stable/ubuntu $codename main" >/etc/apt/sources.list.d/tailscale.list
+    echo "  instalando o Tailscale (menos de 1 minuto)..."
+    if apt_get update && apt_get install tailscale; then
+      fixed "Tailscale instalado (repositório oficial, chave conferida)"
+    else
+      fail "o apt-get não conseguiu instalar o Tailscale (veja $APT_LOG)"
+      return 0
+    fi
+  fi
+
+  if systemctl is-active --quiet tailscaled; then
+    ok "serviço do Tailscale rodando"
+  elif ((APPLY)); then
+    systemctl enable --now tailscaled >/dev/null 2>&1 && fixed "serviço do Tailscale ligado"
+  else
+    missing "serviço do Tailscale parado"
+  fi
+
+  if ts_running; then
+    ok "servidor na sua rede Tailscale, com o IP $(ts_ip)"
+  elif ((!APPLY)); then
+    missing "este servidor ainda não está na sua rede Tailscale"
+  else
+    cat <<EOT
+
+  Agora o servidor vai entrar na SUA rede Tailscale:
+  1. Logo abaixo aparece um link (https://login.tailscale.com/...).
+  2. Abra esse link no navegador do seu computador, entre na sua conta
+     Tailscale e aprove este servidor.
+  3. Volte aqui: o script continua sozinho (espera até 15 minutos).
+  (--accept-dns=false: o servidor continua usando o DNS do provedor, para
+  não atrapalhar o Docker e os sites. O endereço 100.x.y.z funciona igual.)
+
+EOT
+    if tailscale up --ssh=false --accept-dns=false --timeout=15m && ts_running; then
+      fixed "servidor entrou na sua rede Tailscale, com o IP $(ts_ip)"
+    else
+      fail "o servidor não entrou na rede Tailscale. A porta do SSH continua aberta para a internet. Para tentar de novo: sudo tailscale up --ssh=false --accept-dns=false"
+    fi
   fi
 }
 
@@ -891,10 +1024,50 @@ step_firewall() {
   # Sem chave, a etapa do SSH não rodou: o SSH continua na porta de antes.
   if [[ -f $SSH_DROPIN ]]; then ports=$(ssh_ports); else ports=22; fi
 
+  # Com o Tailscale: o SSH sempre aberto na interface do Tailscale
+  # (tailscale0), que só os seus aparelhos alcançam. Vem antes de tudo, para
+  # que fechar a porta para a internet nunca corte uma sessão pelo Tailscale.
+  if [[ $TAILSCALE == sim ]]; then
+    for p in $ports; do
+      if grep -qxF "ufw allow in on tailscale0 to any port $p proto tcp" <<<"$added"; then
+        ok "SSH ($p) aberto pela rede do Tailscale"
+      elif ((APPLY)); then
+        ufw_do allow in on tailscale0 to any port "$p" proto tcp && fixed "SSH ($p) aberto pela rede do Tailscale"
+      else
+        missing "SSH ($p) sem regra para a rede do Tailscale"
+      fi
+    done
+  fi
+
+  # Depois que você confirmou o login pelo Tailscale: o SSH sai da internet.
+  # Só fecha se o Tailscale estiver conectado agora, para não trancar você.
+  local ssh_public=1
+  if ts_only; then
+    if ts_running; then
+      ssh_public=0
+    else
+      warn "o Tailscale não está conectado; mantive o SSH aberto para a internet (veja: sudo tailscale status)"
+    fi
+  fi
+  if ((!ssh_public)); then
+    for p in $ports; do
+      if grep -qxF "ufw limit $p/tcp" <<<"$added"; then
+        if ((APPLY)); then
+          ufw_do delete limit "$p/tcp" && fixed "SSH ($p) fechado para a internet (só pelo Tailscale)"
+        else
+          missing "SSH ($p) ainda aberto para a internet (vai ficar só pelo Tailscale)"
+        fi
+      else
+        ok "SSH ($p) fechado para a internet (só pelo Tailscale)"
+      fi
+    done
+  fi
+
   # SSH primeiro, para que ligar o firewall nunca corte esta sessão.
   # "limit" = mais de 6 conexões novas em 30 segundos do mesmo endereço são
   # recusadas por um tempo (segura enxurradas de tentativas).
   for p in $ports; do
+    ((ssh_public)) || continue
     if grep -qxF "ufw limit $p/tcp" <<<"$added"; then
       ok "SSH ($p) aberto com limite contra enxurrada"
     elif ((APPLY)); then
@@ -920,7 +1093,7 @@ step_firewall() {
     if ((APPLY)); then ufw_do delete allow OpenSSH && fixed "regra antiga 'allow OpenSSH' removida"; else missing "regra antiga 'allow OpenSSH' (ganha da regra de limite)"; fi
   fi
   # A porta 22 depois de confirmada a troca: fecha.
-  if [[ " $ports " != *" 22 "* ]] && grep -qxF "ufw limit 22/tcp" <<<"$added"; then
+  if ((ssh_public)) && [[ " $ports " != *" 22 "* ]] && grep -qxF "ufw limit 22/tcp" <<<"$added"; then
     if ((APPLY)); then ufw_do delete limit 22/tcp && fixed "porta 22 fechada (você já entra pela $SSH_PORT)"; else missing "porta 22 ainda aberta no firewall"; fi
   fi
 
@@ -1215,7 +1388,13 @@ step_ports() {
     port=${addr##*:}
     case $addr in
       127.* | \[::1\]:* | *%lo:*) continue ;;
+      # Endereços da rede do Tailscale: só os seus aparelhos alcançam.
+      100.* | *%tailscale0:* | \[fd7a:115c:a1e0:*) [[ $TAILSCALE == sim ]] && continue ;;
     esac
+    if [[ $TAILSCALE == sim && $proto == udp && $port == 41641 ]]; then
+      ok "porta 41641 (udp) do Tailscale em $addr (o firewall bloqueia de fora; o Tailscale funciona assim mesmo)"
+      continue
+    fi
     case $port in
       68 | 546) continue ;; # DHCP: o servidor pedindo o endereço ao provedor
     esac
@@ -1260,6 +1439,7 @@ run_steps() {
   step_packages
   step_time
   step_admin
+  step_tailscale
   if ((APPLY)); then
     section "Rede de segurança"
     arm_rollback
@@ -1280,9 +1460,19 @@ server_address() { hostname -I 2>/dev/null | awk '{print $1}'; }
 
 # Depois de mudar SSH ou firewall: pede para testar um login NOVO e confirmar.
 confirm_login() {
-  local port addr deadline answer
+  local port addr deadline answer ts_note=""
   port=$SSH_PORT
   addr=$(server_address)
+  # Com o Tailscale ainda não confirmado, o teste é pelo IP do Tailscale:
+  # é ele que prova que dá para fechar o SSH para a internet.
+  if ts_pending && ts_running; then
+    addr=$(ts_ip)
+    ts_note="
+  Este endereço ($addr) é o do Tailscale: o Tailscale precisa estar
+  ligado no seu computador. Quando você confirmar, o SSH é FECHADO
+  para a internet e passa a funcionar só pelo Tailscale.
+"
+  fi
   deadline=$(date -d "+$ROLLBACK_MINUTES min" '+%H:%M')
   cat <<EOF
 
@@ -1293,7 +1483,7 @@ confirm_login() {
   1. No seu computador, abra uma janela NOVA do terminal.
   2. Digite:   ssh -p $port $ADMIN_USER@${addr:-<endereço do servidor>}
   3. Já dentro, digite:   sudo whoami   (deve responder: root)
-
+$ts_note
   Se funcionou, volte AQUI e digite sim.
   Se você não confirmar até $deadline, o SSH e o firewall voltam sozinhos
   a como estavam antes, para você não ficar trancado do lado de fora.
@@ -1319,12 +1509,31 @@ EOF
 }
 
 finish_confirmation() {
+  local close_more=0
   disarm_rollback
   echo "  [ok]       desfazer automático cancelado; as mudanças ficam."
   if [[ $SSH_PORT != 22 && ! ( -f $PORT_CONFIRMED_FILE && $(cat "$PORT_CONFIRMED_FILE") == "$SSH_PORT" ) ]]; then
     install -d -m 700 "$STATE_DIR"
     echo "$SSH_PORT" >"$PORT_CONFIRMED_FILE"
-    echo "  Você entrou pela porta $SSH_PORT, então agora fecho a porta 22:"
+    echo "  Você entrou pela porta $SSH_PORT, então agora fecho a porta 22."
+    close_more=1
+  fi
+  if ts_pending; then
+    # Só fecha o SSH para a internet com a prova: uma sessão SSH aberta agora
+    # vinda da rede do Tailscale.
+    if ts_running && ts_ssh_session_seen; then
+      install -d -m 700 "$STATE_DIR"
+      date '+%Y-%m-%d %H:%M' >"$TAILSCALE_CONFIRMED_FILE"
+      echo "  Vi você conectado pelo Tailscale, então agora fecho o SSH para a internet."
+      close_more=1
+    else
+      echo "  [atenção]  não vi nenhuma sessão SSH vinda do Tailscale, então o SSH"
+      echo "             CONTINUA aberto para a internet (com limite e fail2ban)."
+      echo "             Quando conseguir entrar com  ssh $ADMIN_USER@$(ts_ip)"
+      echo "             rode, nessa sessão:  sudo bash $0 --confirmar"
+    fi
+  fi
+  if ((close_more)); then
     APPLY=1
     step_ssh
     step_firewall
@@ -1340,7 +1549,7 @@ main() {
     [[ -f $ANSWERS_FILE ]] || { echo "Não há respostas salvas em $ANSWERS_FILE; nada para confirmar." >&2; exit 1; }
     load_answers "$ANSWERS_FILE"
     validate_all || exit 2
-    if ! rollback_pending && [[ $SSH_PORT == 22 || -f $PORT_CONFIRMED_FILE ]]; then
+    if ! rollback_pending && [[ $SSH_PORT == 22 || -f $PORT_CONFIRMED_FILE ]] && ! ts_pending; then
       echo "Não há nada esperando confirmação."
       exit 0
     fi
@@ -1431,6 +1640,24 @@ main() {
   echo "  Problemas: $FAILED."
   echo "  Respostas salvas em $ANSWERS_FILE (usadas da próxima vez)."
   rollback_pending && echo "  ATENÇÃO: o desfazer automático ainda está agendado. Depois de testar o login: sudo bash $0 --confirmar"
+  if [[ $TAILSCALE == sim ]]; then
+    if ts_only; then
+      echo "  SSH só pelo Tailscale:  ssh $ADMIN_USER@$(ts_ip)"
+    else
+      echo "  O SSH ainda está aberto para a internet: falta confirmar o login pelo Tailscale (sudo bash $0 --confirmar, numa sessão pelo Tailscale)."
+    fi
+    cat <<'EOF'
+  Tailscale, faça uma vez em https://login.tailscale.com/admin :
+    - Machines > este servidor > "Disable key expiry". Senão, em 180 dias o
+      servidor sai da sua rede e só o console do provedor entra.
+    - Ligue a verificação em duas etapas (2FA) na conta que você usa para
+      entrar no Tailscale (Google, GitHub, Microsoft...).
+    - Settings > Tailnet Lock: só aparelhos assinados por você entram na rede.
+  Emergência (Tailscale fora do ar): entre pelo console do provedor e rode
+    sudo ufw limit 22/tcp     (reabre o SSH para a internet)
+  e, depois de resolver, rode o safe-vps de novo para fechar.
+EOF
+  fi
   [[ -f /var/run/reboot-required ]] && echo "  Há um reinício pendente para terminar as atualizações: sudo reboot (num horário calmo)."
   echo "  Para conferir tudo de novo a qualquer hora: sudo bash $0 --conferir"
   ((FAILED == 0))
