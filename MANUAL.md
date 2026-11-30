@@ -68,6 +68,22 @@ A chave SSH é um par de arquivos:
 
 ---
 
+## Passo 1b. Preparar o Tailscale (se for usar; recomendado)
+
+O Tailscale deixa o SSH fechado para a internet e aberto só para os seus
+aparelhos (a pergunta 6 do script). Antes de começar:
+
+1. Crie uma conta grátis em https://tailscale.com (pode entrar com Google,
+   GitHub ou Microsoft). **Ligue a verificação em duas etapas (2FA)** nessa
+   conta Google/GitHub/Microsoft.
+2. Instale o Tailscale no seu computador (https://tailscale.com/download),
+   entre com a mesma conta e deixe ligado.
+
+Se não quiser usar agora, responda `nao` na pergunta 6. Dá para ligar depois
+com `--perguntar-de-novo`.
+
+---
+
 ## Passo 2. Entrar no servidor pela primeira vez
 
 No PowerShell (ou Terminal), digite:
@@ -113,7 +129,7 @@ O script trabalha em três partes:
 
 ### Parte A: perguntas
 
-Ele faz 12 perguntas, uma de cada vez. Cada uma explica o que é e já traz
+Ele faz 13 perguntas, uma de cada vez. Cada uma explica o que é e já traz
 uma **sugestão entre colchetes**, assim: `Fuso horário [America/Sao_Paulo]:`.
 
 - Aperte **Enter** para aceitar a sugestão.
@@ -121,6 +137,10 @@ uma **sugestão entre colchetes**, assim: `Fuso horário [America/Sao_Paulo]:`.
 - Se a resposta não servir, ele explica por quê e pergunta de novo.
 
 Na pergunta da **chave SSH**, cole a linha `ssh-ed25519 AAAA...` do passo 1.
+
+Se você respondeu `sim` no **Tailscale**, na parte de aplicar aparece um link
+`https://login.tailscale.com/...`. Abra no navegador do seu computador, aprove
+o servidor, e o script continua sozinho.
 Para colar no PowerShell: clique com o botão **direito** do mouse. No Mac:
 Cmd+V. Se a chave já foi colocada pelo provedor, pode só apertar Enter.
 
@@ -163,6 +183,16 @@ fica esperando. Faça assim:
 4. Dentro, digite `sudo whoami`. Ele pede a senha do sudo e deve responder
    `root`.
 5. Deu certo? Volte para a **primeira** janela e digite `sim`.
+
+**Com o Tailscale**, o endereço que o quadro mostra é o do Tailscale
+(`100.x.y.z`). Teste por ele, com o Tailscale ligado no seu computador, e
+**deixe essa janela nova aberta** enquanto digita `sim` na primeira: o script
+confere que existe uma sessão vinda do Tailscale antes de fechar o SSH para a
+internet. Daí em diante, entre sempre por `ssh sua-conta@100.x.y.z`.
+
+Depois, uma vez, no painel do Tailscale (https://login.tailscale.com/admin):
+em **Machines**, no servidor, escolha **Disable key expiry** (senão em 180 dias
+ele sai da sua rede); e em **Settings**, ligue o **Tailnet Lock**.
 
 **E se não der certo?** Não entre em pânico e não feche a primeira janela.
 Veja a seção [Problemas](#problemas) abaixo. Se não resolver, não faça nada:
@@ -229,6 +259,16 @@ O servidor não reconheceu a sua chave.
   vezes chamado "Security group" ou "Firewall") não deixa passar a porta nova.
   Se você mudou a porta do SSH, libere a porta nova também no painel do
   provedor.
+
+### Com o Tailscale: "Connection timed out" no IP 100.x.y.z
+
+- Confira se o Tailscale está **ligado no seu computador** (ícone na bandeja,
+  "Connected").
+- No servidor (pelo console do provedor): `sudo tailscale status`. Se disser
+  que precisa de login, rode `sudo tailscale up --ssh=false --accept-dns=false`
+  e aprove o link.
+- Para reabrir o SSH para a internet enquanto resolve:
+  `sudo ufw limit 22/tcp`. Depois, rode o script de novo para fechar.
 
 ### "Too many authentication failures"
 

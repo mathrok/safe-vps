@@ -19,7 +19,7 @@ Um procedimento padrão para **começar uma VPS Ubuntu com segurança**, num
 sudo bash safe-vps.sh
 ```
 
-1. **Perguntas.** 12 perguntas (conta, chave, porta, portas abertas...), cada
+1. **Perguntas.** 13 perguntas (conta, chave, porta, Tailscale, portas abertas...), cada
    uma com explicação e sugestão. Nada muda nessa hora.
 2. **Conferência.** Olha o servidor e mostra `[ok]` (já está certo) ou
    `[falta]` (vai mudar). Ainda nada muda.
@@ -57,20 +57,22 @@ salvas em `/etc/safe-vps/respostas.conf` e são oferecidas na próxima vez.
 | 3 | Nome do servidor | manter | Para não confundir um servidor com outro |
 | 4 | Fuso horário | `America/Sao_Paulo` | Horário dos logs e das tarefas agendadas |
 | 5 | Porta do SSH | `22` | Ver a etapa 5 sobre trocar ou não |
-| 6 | Túnel SSH | `sim` | Acessar painéis internos só pelo seu computador |
-| 7 | Portas abertas para a internet | site: `80/tcp 443/tcp 443/udp` | O resto fica fechado |
-| 8 | Atualizar tudo agora | `sim` | Num servidor novo, sim |
-| 9 | Reinício automático | `nao` | Ou um horário, como `04:00` |
-| 10 | Swap | `2G` | Memória extra no disco |
-| 11 | Docker (e usar sem sudo) | `sim` / `sim` | Para rodar aplicações em contêineres |
-| 12 | Auditoria Lynis | `sim` | Nota de segurança no fim |
+| 6 | Tailscale | `sim` | O SSH sai da internet e fica só na sua rede privada. Ver a etapa "Tailscale" |
+| 7 | Túnel SSH | `sim` | Acessar painéis internos só pelo seu computador |
+| 8 | Portas abertas para a internet | site: `80/tcp 443/tcp 443/udp` | O resto fica fechado |
+| 9 | Atualizar tudo agora | `sim` | Num servidor novo, sim |
+| 10 | Reinício automático | `nao` | Ou um horário, como `04:00` |
+| 11 | Swap | `2G` | Memória extra no disco |
+| 12 | Docker (e usar sem sudo) | `sim` / `sim` | Para rodar aplicações em contêineres |
+| 13 | Auditoria Lynis | `sim` | Nota de segurança no fim |
 | + | Avançadas (opcional) | 5 erros / 1h, logs 500M, 10 min | fail2ban, tamanho dos logs, tempo do desfazer |
 
 ---
 
 ## O que cada etapa muda, como e por quê
 
-As 15 etapas, na ordem em que rodam.
+As 15 etapas, na ordem em que rodam (mais o Tailscale e a rede de segurança,
+que rodam entre as etapas 4 e 5).
 
 ### 1. Sistema
 
@@ -114,6 +116,46 @@ As 15 etapas, na ordem em que rodam.
   - O **sudo pede senha**, de propósito. É uma segunda barreira: quem roubar a
     sua chave SSH ainda não consegue administrar o servidor sem a senha.
 
+### Tailscale (opcional, antes das etapas 5 e 6)
+
+- **O quê:** instala o [Tailscale](https://tailscale.com) e coloca o servidor
+  na sua rede privada. Depois que você prova que entra por ela, o SSH é
+  **fechado para a internet** e só funciona pela rede do Tailscale.
+- **Como:**
+  - Instala do repositório oficial, conferindo a impressão digital da chave
+    de assinatura (como no Docker).
+  - Roda `tailscale up --ssh=false --accept-dns=false` e mostra um link. Você
+    abre o link no navegador, entra na sua conta Tailscale e aprova o
+    servidor. Ele recebe um IP `100.x.y.z`.
+  - Na etapa 6, libera o SSH na interface do Tailscale
+    (`ufw allow in on tailscale0 to any port 22 proto tcp`).
+  - **Duas fases**, como na troca de porta: na primeira vez a porta do SSH
+    continua aberta para a internet, e o quadro "NÃO FECHE ESTA JANELA" pede
+    para você testar `ssh sua-conta@100.x.y.z`. Quando você confirma, o script
+    confere que existe mesmo uma sessão SSH vinda do Tailscale e só então
+    tira a regra `limit` da porta do SSH (fecha para a internet). Sem essa
+    sessão, nada é fechado.
+  - Ele guarda que a porta foi fechada (`/etc/safe-vps/tailscale-confirmado`).
+    Rodar o script de novo **não reabre** a porta. E, se o Tailscale estiver
+    desconectado na hora, o script não fecha a porta, para não trancar você.
+- **Por quê:**
+  - Com o SSH fechado para a internet, os robôs que tentam entrar o dia todo
+    não têm nem por onde tentar. Só os seus aparelhos, na sua rede Tailscale,
+    alcançam a porta.
+  - A **chave SSH continua sendo pedida** (`--ssh=false` mantém o OpenSSH e
+    não usa o "Tailscale SSH"). Assim são duas camadas: quem invadisse a sua
+    conta Tailscale ainda precisaria da sua chave.
+  - `--accept-dns=false`: o servidor continua usando o DNS do provedor, para
+    não atrapalhar o Docker e os sites.
+- **Depois, uma vez, no painel do Tailscale** (`login.tailscale.com/admin`):
+  - **Disable key expiry** neste servidor. Senão, em 180 dias ele sai da sua
+    rede e só o console do provedor entra.
+  - **2FA** na conta que você usa para entrar no Tailscale.
+  - **Tailnet Lock**: só aparelhos assinados por você entram na rede.
+- **Emergência** (Tailscale fora do ar): pelo console do provedor,
+  `sudo ufw limit 22/tcp` reabre o SSH para a internet. Depois de resolver,
+  rode o script de novo para fechar.
+
 ### Rede de segurança (antes das etapas 5 e 6)
 
 - **O quê:** guarda uma cópia de como o SSH e o firewall estão e agenda um
@@ -145,7 +187,7 @@ As 15 etapas, na ordem em que rodam.
   | `MaxAuthTries 4` | 4 tentativas por conexão. Suficiente para um computador que oferece 2 ou 3 chaves antes da certa |
   | `LoginGraceTime 30` | 30 segundos para terminar o login, senão a conexão cai |
   | `ClientAliveInterval 300` e `ClientAliveCountMax 2` | Conexões esquecidas abertas caem depois de uns 10 minutos sem resposta |
-  | `AllowTcpForwarding local` (ou `no`) | Permite (ou não) o túnel SSH da pergunta 6. `local` só deixa você trazer uma porta do servidor para o seu computador, não o contrário |
+  | `AllowTcpForwarding local` (ou `no`) | Permite (ou não) o túnel SSH da pergunta 7. `local` só deixa você trazer uma porta do servidor para o seu computador, não o contrário |
   | `AllowAgentForwarding no` e `X11Forwarding no` | Recursos que um servidor não usa e que podem ser abusados |
   | `PermitUserEnvironment no` | Um usuário não consegue mudar variáveis que afetam o login |
   | `LogLevel VERBOSE` | O log registra qual chave entrou. Ajuda a investigar |
@@ -164,7 +206,9 @@ As 15 etapas, na ordem em que rodam.
   você escolheu. Libera tudo que sai.
 - **Como:** `ufw limit` na porta do SSH (antes de ligar, para não cortar a
   sessão), `ufw allow` para cada porta da sua lista, `ufw default deny
-  incoming` e `ufw enable`.
+  incoming` e `ufw enable`. Com o Tailscale: `ufw allow in on tailscale0` na
+  porta do SSH e, depois de confirmado, sem o `ufw limit` (fechada para a
+  internet; veja a etapa "Tailscale").
 - **Por quê:** cada porta aberta é uma porta por onde alguém pode tentar
   entrar. Fechar tudo e abrir só o necessário é a regra básica. O `limit` no
   SSH recusa por um tempo quem abre mais de 6 conexões em 30 segundos, o que
@@ -279,7 +323,7 @@ As 15 etapas, na ordem em que rodam.
 
 - **Não deixa o `sudo` sem senha.**
 - **Não reinicia o servidor nem o Docker sozinho** (a não ser que você escolha
-  um horário na pergunta 9).
+  um horário na pergunta 10).
 - **Não muda o Docker para obedecer o firewall** (pode derrubar sites que
   dependem das portas publicadas). Ver a etapa 14.
 - **Não fecha portas que você abriu antes** e que não estão na lista: só avisa.
@@ -298,6 +342,8 @@ As 15 etapas, na ordem em que rodam.
 | `/etc/sysctl.d/90-safe-vps.conf` | 9. Kernel e rede |
 | `/etc/systemd/journald.conf.d/90-safe-vps.conf` | 10. Logs |
 | `/swapfile`, `/etc/fstab`, `/etc/sysctl.d/91-safe-vps-swap.conf` | 11. Swap |
+| `/etc/apt/keyrings/tailscale.gpg`, `/etc/apt/sources.list.d/tailscale.list` | Tailscale |
+| `/etc/safe-vps/tailscale-confirmado` | Tailscale (o SSH já foi fechado para a internet) |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.list` | 13. Docker |
 | `/etc/safe-vps/respostas.conf` | suas respostas |
 | `/var/backups/safe-vps/` | cópias para o desfazer automático |
