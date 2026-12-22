@@ -9,7 +9,8 @@ Do servidor recém-comprado até o servidor protegido, passo a passo. Leva uns
 
 Você vai precisar de:
 
-- **Uma VPS com Ubuntu 24.04** (de qualquer provedor). Na hora de criar, escolha
+- **Uma VPS com Ubuntu 24.04** (de qualquer provedor, **menos a Oracle Cloud**:
+  veja o [README](README.md#oracle-cloud-não-aplique)). Na hora de criar, escolha
   "Ubuntu 24.04" como sistema. O script foi feito e testado nessa versão.
 - **O endereço IP do servidor** (o provedor mostra no painel, algo como
   `203.0.113.10`). Neste manual ele aparece como `IP-DO-SERVIDOR`.
@@ -95,7 +96,7 @@ ssh root@IP-DO-SERVIDOR
 - Na primeira vez aparece "Are you sure you want to continue connecting?".
   Digite `yes` e Enter.
 - Se o provedor te deu uma senha de root, ele pede agora.
-- Alguns provedores (AWS, Oracle, Google) não usam root e sim um usuário como
+- Alguns provedores (AWS, Google) não usam root e sim um usuário como
   `ubuntu`. Nesse caso: `ssh ubuntu@IP-DO-SERVIDOR`, e nos próximos passos use
   `sudo` na frente dos comandos.
 
