@@ -30,7 +30,7 @@
 # Licença deste script: Apache-2.0 (arquivos LICENSE e NOTICE).
 set -uo pipefail
 
-VERSION=1.1.0
+VERSION=1.1.1
 
 # ---------------------------------------------------------------------------
 # Onde ficam os arquivos que este script cria. Todos têm "safe-vps" no nome,
@@ -175,6 +175,31 @@ count_keys() {
 }
 
 user_home() { getent passwd "$1" | cut -d: -f6; }
+
+# ---------------------------------------------------------------------------
+# Oracle Cloud: este script NÃO pode ser aplicado lá.
+# O disco de uma máquina da Oracle é acessado pela rede, e o Ubuntu dela já
+# vem com regras de firewall para isso. O ufw pode apagar essas regras, e aí
+# a máquina pode não ligar mais. No Ubuntu 24.04, só INSTALAR o ufw já remove
+# o netfilter-persistent, que recarrega as regras a cada reinício.
+# https://docs.oracle.com/en-us/iaas/Content/Compute/known-issues.htm
+# Basta um dos sinais: um "sim" errado só faz o script parar.
+# ---------------------------------------------------------------------------
+is_oracle() {
+  grep -qs 'OracleCloud' /sys/class/dmi/id/chassis_asset_tag && return 0
+  [[ $(cloud-id 2>/dev/null) == oracle ]] && return 0
+  grep -qsE 'Oracle Cloud|169\.254\.0\.2' /etc/iptables/rules.v4
+}
+
+oracle_notice() {
+  cat <<'EOF'
+
+  [ERRO]     Este servidor é da Oracle Cloud. Não aplique o safe-vps aqui.
+             Ele usa o firewall ufw, e a Oracle avisa que o ufw pode fazer a
+             máquina não ligar mais depois de um reinício. Não instale o ufw
+             por conta própria. Explicação: README.md, "Oracle Cloud".
+EOF
+}
 
 # ---------------------------------------------------------------------------
 # Validação das respostas. Cada função devolve 0 (válido) ou 1 e escreve o
@@ -1557,6 +1582,17 @@ main() {
     exit 0
   fi
 
+  # Antes das perguntas: na Oracle, só o --conferir (que não muda nada) segue.
+  local oracle=0
+  if is_oracle; then
+    oracle=1
+    oracle_notice
+    if [[ $MODE != check ]]; then
+      echo "             Nada foi mudado. Só para olhar: sudo bash $0 --conferir"
+      exit 1
+    fi
+  fi
+
   # 1) Respostas
   local asked=0
   if [[ -n $ANSWERS_FROM ]]; then
@@ -1598,7 +1634,11 @@ main() {
 
   if [[ $MODE == check ]]; then
     [[ $RUN_LYNIS == sim ]] && step_lynis
-    ((to_fix == 0)) || echo "  Para mudar: sudo bash $0"
+    if ((oracle)); then
+      oracle_notice
+    elif ((to_fix > 0)); then
+      echo "  Para mudar: sudo bash $0"
+    fi
     exit 0
   fi
   if ((to_fix == 0)); then

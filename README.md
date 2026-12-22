@@ -354,6 +354,23 @@ correspondente (ex.: `sudo systemctl restart ssh`).
 
 ---
 
+## Oracle Cloud: não aplique
+
+O script reconhece uma máquina da Oracle Cloud e **para antes de mudar
+qualquer coisa**. Só o `--conferir` funciona lá.
+
+- **Por quê:** o disco dessas máquinas é acessado pela rede, e o Ubuntu da
+  Oracle já vem com regras de firewall para isso. A Oracle avisa que o `ufw`
+  pode apagar essas regras e a máquina pode
+  [não ligar mais](https://docs.oracle.com/en-us/iaas/Content/Compute/known-issues.htm).
+- **Nem instale o `ufw`:** no Ubuntu 24.04, só a instalação já remove o
+  `netfilter-persistent`, que recarrega as regras a cada reinício.
+- **O que fazer:** abra portas no painel da Oracle e em
+  `/etc/iptables/rules.v4`, como a Oracle orienta, sem apagar as regras que já
+  estão lá.
+
+---
+
 ## Testado em
 
 Ubuntu 24.04 LTS. Em outros sistemas o script avisa e continua, mas confira
